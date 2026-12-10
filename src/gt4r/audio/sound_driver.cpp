@@ -32,8 +32,9 @@ int SoundDriver::q14(float v) { return std::clamp(int(v * 16383.0f), -0x4000, kF
 // to the voice's range after the tone's volume is taken) up to just under 2.
 int SoundDriver::note_gain(float v) { return std::clamp(int(v * 16383.0f), -0x8000, 0x7FFF); }
 
-SoundDriver::SoundDriver(gt3r::VoiceMixer& mixer) : mixer_(mixer) {
+SoundDriver::SoundDriver(gt3r::VoiceMixer& mixer) : mixer_(mixer), slots_(gt3r::VoiceMixer::kVoices) {
     master_.fill(kFull);
+    free_.reserve(gt3r::VoiceMixer::kVoices);
     for (int i = int(slots_.size()) - 1; i >= 0; --i) free_.push_back(i); // (record 0 at the head)
 }
 
@@ -73,22 +74,60 @@ s32 SoundDriver::next_serial() {
     return s == 0x7FFFFFFF ? 0 : s;
 }
 
-bool SoundDriver::has_free() const { return !free_.empty() && mixer_.active_voices() < gt3r::VoiceMixer::kVoices; }
+int SoundDriver::effective_limit() const { return voice_limit_ > 0 ? voice_limit_ : gt3r::VoiceMixer::kMaxVoices; }
+
+void SoundDriver::set_voice_limit(int limit) {
+    std::lock_guard lock(mutex_);
+    voice_limit_ = limit <= 0 ? 0 : std::clamp(limit, 1, gt3r::VoiceMixer::kMaxVoices);
+}
+
+int SoundDriver::voice_limit() const {
+    std::lock_guard lock(mutex_);
+    return voice_limit_;
+}
+
+bool SoundDriver::has_free() const {
+    const int limit = effective_limit();
+    const bool have_record = int(slots_.size()) < limit ||
+                             std::any_of(free_.rbegin(), free_.rend(), [limit](int idx) { return idx < limit; });
+    if (!have_record) return false;
+    if (voice_limit_ == gt3r::VoiceMixer::kVoices) return mixer_.active_voices() < gt3r::VoiceMixer::kVoices;
+    const int ml = mixer_.voice_limit();
+    const int mixer_cap = ml > 0 ? ml : gt3r::VoiceMixer::kMaxVoices;
+    return mixer_.active_voices() < mixer_cap;
+}
+
+int SoundDriver::pop_free(int limit) {
+    for (size_t i = free_.size(); i-- > 0;) {
+        if (free_[i] < limit) {
+            const int pick = free_[i];
+            free_.erase(free_.begin() + ptrdiff_t(i));
+            return pick;
+        }
+    }
+    return -1;
+}
 
 // A free record (0x55C758: the head of the free list), else one by the claim's rule, its voice cut
 // (0x55D028); the record takes a new serial either way.
 int SoundDriver::claim(const Claim& c) {
+    const int limit = effective_limit();
     int pick = -1;
-    // (The shared mixer has 46 voices for the driver's 46 and the stream's two: with the stream's on and
-    // every other voice sounding, a free record waits and the rule picks the voice to cut.)
+    // (In original 46-voice mode the shared mixer has 46 voices for the driver's 46 and the stream's two:
+    // with the stream's on and every other voice sounding, a free record waits and the rule picks the voice
+    // to cut. When uncapped, slots_ grows on demand up to effective_limit().)
     if (has_free()) {
-        pick = free_.back();
-        free_.pop_back();
+        pick = pop_free(limit);
+        if (pick < 0 && int(slots_.size()) < limit) {
+            pick = int(slots_.size());
+            slots_.emplace_back();
+        }
     } else if (c.take == Claim::Take::ByPriority) {
         // 0x55D0B0 → 0x55D070 over the records in order: a priority under the best so far, or the same
         // priority and at least the best's age.
         s32 best = c.priority, age = 0;
-        for (int i = 0; i < int(slots_.size()); ++i) {
+        const int scan = std::min(int(slots_.size()), limit);
+        for (int i = 0; i < scan; ++i) {
             const Slot& s = slots_[size_t(i)];
             if (!s.busy) continue;
             if (s.priority < best || (s.priority == best && s.age >= age)) pick = i, best = s.priority, age = s.age;
@@ -96,7 +135,8 @@ int SoundDriver::claim(const Claim& c) {
     } else {
         // 0x55D1C0 → 0x55D148 → 0x55D120: the lowest serial under 0x7FFFFFFF among the allowed records.
         s32 best = 0x7FFFFFFF;
-        for (int i = 0; i < int(slots_.size()); ++i) {
+        const int scan = std::min(int(slots_.size()), limit);
+        for (int i = 0; i < scan; ++i) {
             const Slot& s = slots_[size_t(i)];
             if (!s.busy) continue;
             if (c.group >= 0 && s.group != c.group) continue;

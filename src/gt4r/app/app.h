@@ -139,11 +139,14 @@ public:
     SDL_Point menu_model_size(const SDL_FRect& dst) const;
 
     // The sound's settings ([audio]): the output device, the music's and the effects' level (on top of the game's own options), the
-    // rear cue. Both levels start at 1: what plays is the game's options alone (a new game's 115 / 128, docs/formats/sound.md).
+    // rear cue, sample interpolation, and voice limit. Both levels start at 1: what plays is the game's options alone (a new game's
+    // 115 / 128, docs/formats/sound.md).
     struct Sound {
         std::string device; // empty: the system's
         float music = 1.0f, effects = 1.0f;
         bool rear_cue = true;
+        gt3r::VoiceMixer::Interpolation interpolation = gt3r::VoiceMixer::Interpolation::Gaussian;
+        bool unlimited_voices = false;
     };
     const Sound& sound_settings() const { return sound_settings_; }
     void set_sound(const Sound& s);

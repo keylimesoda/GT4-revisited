@@ -217,6 +217,8 @@ device =                 ; an output device's name; empty: the system's
 music_volume = 1.00
 effects_volume = 1.00
 rear_cue = on            ; on | off
+interpolation = original ; original | cubic | sinc (original: the console's Gaussian filter)
+voice_limit = original   ; original | unlimited (original: the console's 46 voices)
 [music]
 folder =                 ; empty: the data folder's music/
 source = yours           ; game | yours | both (unset: yours, the game's until a song is found)

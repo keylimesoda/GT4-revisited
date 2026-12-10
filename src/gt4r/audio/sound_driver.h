@@ -123,6 +123,12 @@ public:
     void stop_all();
     int voices() const; // sounding now
 
+    // Maximum voice records handed out (gt3r::VoiceMixer::kVoices = 46 by default, matching
+    // the console's driver; 0 lifts the cap up to gt3r::VoiceMixer::kMaxVoices). Callers
+    // lifting the cap should raise VoiceMixer::set_voice_limit() to match.
+    void set_voice_limit(int limit);
+    int voice_limit() const;
+
     // --- the voices ---
     // A voice for a layer player (layer_player.h; the driver's kind 4, 0x558FD8): one of the driver's 46 by the
     // rule of a held note (a free one, else the lowest priority at or under `priority`); an invalid id when
@@ -213,8 +219,10 @@ private:
     };
 
     // (all with mutex_ held)
+    int effective_limit() const;
     int claim(const Claim& c);               // a slot (its old voice cut), -1 when none
     bool has_free() const;                   // a free record, and a voice of the mixer for it
+    int pop_free(int limit);                 // pops the newest free record with index < limit, or -1
     s32 next_serial();
     void age_slots();                        // once a step: ended voices go back to the free list, the others age
     void release_slot(int slot);
@@ -252,8 +260,9 @@ private:
     gt3r::VoiceMixer& mixer_;
     mutable std::mutex mutex_;
     std::vector<Voice> voices_;
-    std::array<Slot, gt3r::VoiceMixer::kVoices> slots_{};
+    std::vector<Slot> slots_;
     std::vector<int> free_; // the free list, its head last (0x6518C8 + 0x2AA8)
+    int voice_limit_ = gt3r::VoiceMixer::kVoices; // 0 = unlimited (up to gt3r::VoiceMixer::kMaxVoices)
     s32 serial_ = 0;        // (+0xA0)
     Music music_;
     std::array<Effect, kEffectSequences> effects_{};

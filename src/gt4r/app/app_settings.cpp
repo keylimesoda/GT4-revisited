@@ -41,6 +41,22 @@ std::string two_digits(float v) {
     return b;
 }
 
+gt3r::VoiceMixer::Interpolation parse_interpolation(const std::string& raw) {
+    const std::string v = gt3r::to_lower(raw);
+    if (v == "sinc") return gt3r::VoiceMixer::Interpolation::Sinc;
+    if (v == "cubic") return gt3r::VoiceMixer::Interpolation::Cubic;
+    return gt3r::VoiceMixer::Interpolation::Gaussian;
+}
+
+const char* interpolation_name(gt3r::VoiceMixer::Interpolation i) {
+    switch (i) {
+    case gt3r::VoiceMixer::Interpolation::Sinc: return "sinc";
+    case gt3r::VoiceMixer::Interpolation::Cubic: return "cubic";
+    case gt3r::VoiceMixer::Interpolation::Gaussian: return "original";
+    }
+    return "original";
+}
+
 } // namespace
 
 void App::load_settings() {
@@ -50,6 +66,8 @@ void App::load_settings() {
     sound_settings_.music = level_of(config_, "music_volume", sound_settings_.music);
     sound_settings_.effects = level_of(config_, "effects_volume", sound_settings_.effects);
     sound_settings_.rear_cue = gt3r::to_lower(config_.get("audio", "rear_cue").value_or("on")) != "off";
+    sound_settings_.interpolation = parse_interpolation(config_.get("audio", "interpolation").value_or(""));
+    sound_settings_.unlimited_voices = gt3r::to_lower(config_.get("audio", "voice_limit").value_or("")) == "unlimited";
     // The player's music.
     SDL_CreateDirectory(default_music_dir().c_str());
     music_.set_files(data_dir_);
@@ -359,6 +377,8 @@ void App::set_sound(const Sound& s) {
     config_.set("audio", "music_volume", two_digits(s.music));
     config_.set("audio", "effects_volume", two_digits(s.effects));
     config_.set("audio", "rear_cue", s.rear_cue ? "on" : "off");
+    config_.set("audio", "interpolation", interpolation_name(s.interpolation));
+    config_.set("audio", "voice_limit", s.unlimited_voices ? "unlimited" : "original");
     save_config();
     apply_sound();
 }
@@ -368,7 +388,13 @@ void App::apply_sound() {
     if (audio_->output_device() != sound_settings_.device) audio_->set_output_device(sound_settings_.device);
     audio_->set_music_volume(recorder_ ? 0.0f : sound_settings_.music); // (a recording has no music: video_recorder.h)
     audio_->set_sfx_volume(sound_settings_.effects);
-    if (sound_) audio_->voices().set_surround_cue(sound_settings_.rear_cue); // (AppSound puts the game's on)
+    audio_->voices().set_interpolation(sound_settings_.interpolation);
+    const int limit = sound_settings_.unlimited_voices ? 0 : gt3r::VoiceMixer::kVoices;
+    audio_->voices().set_voice_limit(limit);
+    if (sound_) {
+        audio_->voices().set_surround_cue(sound_settings_.rear_cue); // (AppSound puts the game's on)
+        sound_->driver().set_voice_limit(limit);
+    }
 }
 
 // --- discs ---

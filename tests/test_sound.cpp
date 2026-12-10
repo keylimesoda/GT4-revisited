@@ -570,6 +570,43 @@ TEST(sound_driver_voice_records) {
     s.driver().stop_all();
 }
 
+TEST(sound_driver_unlimited_voices) {
+    const auto bank = bank_of(make_bank());
+    audio::OfflineSound s(false);
+    CHECK(s.driver().voice_limit() == gt3r::VoiceMixer::kVoices);
+
+    s.mixer().set_voice_limit(0);
+    s.driver().set_voice_limit(0);
+    CHECK(s.driver().voice_limit() == 0);
+
+    audio::SoundParams p;
+    p.priority = 100;
+    std::vector<u32> notes;
+    for (int i = 0; i < 60; ++i) notes.push_back(s.driver().note_on(bank, 0, p));
+    gt3r::VoiceParams vp;
+    vp.data = bank->adpcm;
+    std::vector<gt3r::VoiceId> layers;
+    for (int i = 0; i < 20; ++i) layers.push_back(s.driver().key_layer(vp, 50));
+
+    s.advance(2);
+    CHECK(s.driver().voices() == 60);
+    CHECK(s.mixer().active_voices() == 80);
+    for (u32 id : notes) CHECK(id != 0 && s.driver().note_playing(id));
+    for (gt3r::VoiceId id : layers) CHECK(id.valid() && s.mixer().playing(id));
+
+    // Lowering the limit back to 46 lets already-playing voices above 46 continue while
+    // new allocations steal within the first 46 records.
+    s.mixer().set_voice_limit(gt3r::VoiceMixer::kVoices);
+    s.driver().set_voice_limit(gt3r::VoiceMixer::kVoices);
+    const u32 extra = s.driver().note_on(bank, 0, p);
+    CHECK(extra != 0 && s.driver().note_playing(extra));
+    CHECK(s.driver().note_playing(notes[59]));
+    CHECK(s.mixer().playing(layers[19]));
+
+    s.driver().stop_all();
+    CHECK(s.driver().voices() == 0);
+}
+
 // --- on the discs ---------------------------------------------------------------------------
 
 TEST(sound_files_on_disc) {
@@ -1132,4 +1169,53 @@ TEST(sound_stream_voices_on_disc) {
     CHECK(streams.play("bgm/us/gt4jg-12a.ads", false, 0.3f));
     render(20.0, rendered, length_of(jingle, gt3r::AdsHeader::parse(jingle)));
     CHECK(!streams.playing() && late == 0);
+}
+
+TEST(sound_stream_voices_sinc_on_disc) {
+    Disc* gt4 = nullptr;
+    for (Disc* d : test::reference_discs())
+        if (d->info().game == Game::GT4) gt4 = d;
+    if (!gt4) SKIP("needs the Gran Turismo 4 disc (GT4R_DISC)");
+    gt3r::Vfs vfs(&gt4->volume());
+    audio::OfflineSound s(false);
+    s.mixer().set_interpolation(gt3r::VoiceMixer::Interpolation::Sinc);
+    std::atomic<double> rendered{0};
+    audio::StreamVoices streams(s.mixer(), vfs);
+    streams.set_clock([&rendered] { return rendered.load(); });
+    const std::string path = "bgm/us/gt4qm-02.ads";
+    const float level = 0.26953125f;
+    const Bytes data = disc_file(*gt4, path);
+    const gt3r::AdsHeader h = gt3r::AdsHeader::parse(data);
+    CHECK(streams.play(path, false, level));
+    s.advance_seconds(6.0, [&](int) {
+        rendered = double(s.pcm.size() / 2) / double(gt3r::VoiceMixer::kRate);
+        const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (streams.read_seconds() > 0 && streams.read_seconds() < rendered + 0.1)
+            if (std::chrono::steady_clock::now() > until) break;
+            else std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    });
+    streams.stop();
+
+    gt3r::AdsStream plain_stream(h, [&data](u64 off, void* out, size_t len) {
+        const size_t n = off < data.size() ? std::min<size_t>(len, data.size() - size_t(off)) : 0;
+        std::memcpy(out, data.data() + off, n);
+        std::memset(static_cast<u8*>(out) + n, 0, len - n);
+    }, false);
+    std::vector<s16> plain(size_t(6 * 44100) * 2);
+    plain.resize(plain_stream.read(plain.data(), plain.size() / 2) * 2);
+    const audio::Signal ours = audio::signal_from(s.pcm), stored = audio::signal_from(plain, 44100);
+    const double gain_db = 20 * std::log10(double(audio::StreamVoices::voice_level(level)) / 16384.0);
+    const auto band = [](const audio::Signal& x, double lo, double hi, double from, double to) {
+        const std::vector<double> t = audio::band_track(audio::slice(x, from, to), lo, hi, 0.05);
+        double p = 0;
+        for (double db : t) p += std::pow(10.0, db / 10);
+        return 10 * std::log10(p / double(std::max<size_t>(t.size(), 1)));
+    };
+    const double mid = band(ours, 200, 2000, 0.5, 5.5) - band(stored, 200, 2000, 0.5, 5.5) - gain_db;
+    const double top = band(ours, 8000, 12000, 0.5, 5.5) - band(stored, 8000, 12000, 0.5, 5.5) - gain_db;
+    const double air = band(ours, 12000, 18000, 0.5, 5.5) - band(stored, 12000, 18000, 0.5, 5.5) - gain_db;
+    std::printf("  sinc vs stored: 0.2..2 kHz %+.2f dB, 8..12 kHz %+.2f dB, 12..18 kHz %+.2f dB\n", mid, top, air);
+    CHECK(std::fabs(mid) < 0.5);
+    CHECK(std::fabs(top) < 0.5);
+    CHECK(std::fabs(air) < 0.5);
 }
